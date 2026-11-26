@@ -54,7 +54,9 @@ docker compose up -d          # 本地构建并启动，http://localhost:3000
 
 ## 路线图
 
-M1–M3（沉浸式骨架 / 配置下沉 / 命令面板与直连）已落地，M4/M5 进行中。
+M1–M3（沉浸式骨架 / 配置下沉 / 命令面板与直连）已落地。
+M4（网页预览节点）和 M5（Agent 任务队列）已合入 `main`，尚未发布 GitHub Release，见 [更新日志](./CHANGELOG.md)。任务队列入口：`⌘K`（macOS）或 `Ctrl+K` →「任务队列」。
+
 完整 M1-M5 规划与验收标准见 [docs/immersive-redesign.md](./docs/immersive-redesign.md)。
 
 ## 许可
