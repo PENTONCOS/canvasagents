@@ -40,30 +40,72 @@ async function openCanvas(page: Page) {
  * 找一个既不在节点上、也不在顶栏/侧栏上的空白点，双击才会弹出创建菜单。
  * 写死坐标会随画布转场和节点增多而落到顶栏上（之前就栽在这里）。
  */
-async function freePoint(page: Page): Promise<{ x: number; y: number }> {
+async function freePoint(page: Page): Promise<{ x: number; y: number } | null> {
     const point = await page.evaluate(() => {
         const section = document.querySelector("main > section");
         if (!section) return null;
+        // 画布的命中目标必须是 section 里那层画布容器（双击处理器挂在这里）。
+        // 不能取「第一个 div」：section 里还有左侧工具栏，会误判成「点不到画布」。
+        const surface =
+            section.querySelector("div.select-none.overflow-hidden") ??
+            section.querySelector('div[style*="background"]') ??
+            section.lastElementChild;
+        if (!surface) return null;
         const rect = section.getBoundingClientRect();
         for (let y = rect.y + 140; y < rect.y + rect.height - 80; y += 60) {
             for (let x = rect.x + 60; x < rect.x + rect.width - 80; x += 60) {
                 const hit = document.elementFromPoint(x, y);
-                if (!hit?.closest("[data-node-id],[data-connection-id]")) return { x: Math.round(x), y: Math.round(y) };
+                if (!hit) continue;
+                // 节点、连线、以及「双击不缩放」的浮层（工具条等）都会吃掉双击，直接跳过。
+                if (hit.closest("[data-node-id],[data-connection-id],[data-canvas-no-zoom]")) continue;
+                // 命中点必须真的落在画布容器上，落在 side rail / 顶栏 / 悬浮卡片上都点不出菜单。
+                if (!surface.contains(hit)) continue;
+                return { x: Math.round(x), y: Math.round(y) };
             }
         }
         return null;
     });
-    if (!point) throw new Error("画布上找不到空白点");
     return point;
+}
+
+/** 直接改缩放滑杆：节点铺满视口时先缩小，让空白点重新出现在可见区域。 */
+async function setZoom(page: Page, percent: number) {
+    const zoom = page.locator('main > section input[type="range"][aria-label="放大/缩小画布"]').first();
+    if (!(await zoom.count())) return;
+    await zoom.evaluate((input: HTMLInputElement, value: string) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setter?.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+    }, String(percent));
+    await page.waitForTimeout(400);
 }
 
 async function createFromMenu(page: Page, title: string) {
     const section = page.locator("main > section");
-    const point = await freePoint(page);
-    const box = await section.boundingBox();
-    if (!box) throw new Error("画布区域没有尺寸");
-    await section.dblclick({ position: { x: point.x - box.x, y: point.y - box.y } });
-    await expect(page.getByText("选择节点")).toBeVisible({ timeout: 10_000 });
+    const menuTitle = page.getByText("选择节点");
+    // 节点多起来之后，画布会在创建后自动聚焦（视口有小幅动画），
+    // 算空白点和真正双击之间坐标可能已经变了，双击就落回某个节点上、菜单不出来。
+    // 节点铺满视口时干脆先缩小一档，再找空白点。
+    // 所以按「失败就缩小 + 换个点重来」处理，而不是一次定生死。
+    let opened = false;
+    for (const percent of [null, 80, 60, 45]) {
+        if (percent !== null) await setZoom(page, percent);
+        for (let attempt = 0; attempt < 3 && !opened; attempt += 1) {
+            const point = await freePoint(page);
+            if (!point) break;
+            const box = await section.boundingBox();
+            if (!box) throw new Error("画布区域没有尺寸");
+            await section.dblclick({ position: { x: point.x - box.x, y: point.y - box.y } });
+            opened = await menuTitle
+                .waitFor({ state: "visible", timeout: 4_000 })
+                .then(() => true)
+                .catch(() => false);
+            if (!opened) await page.keyboard.press("Escape");
+        }
+        if (opened) break;
+    }
+    if (!opened) throw new Error(`双击画布没有弹出创建菜单（${title}）`);
     await page.getByText(title, { exact: true }).first().click();
     await page.waitForTimeout(600);
 }

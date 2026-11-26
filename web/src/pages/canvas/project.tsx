@@ -404,6 +404,10 @@ function InfiniteCanvasPage() {
     const [referencePickerNodeId, setReferencePickerNodeId] = useState<string | null>(null);
 
     const nodesRef = useRef(nodes);
+    // 渲染期同步：子节点在同一次渲染里就会调 getNodes()（需求便签的「需求 #N」序号靠它）。
+    // ref 只在 layout effect 里更新的话，刷新恢复画布时首次渲染读到的是空数组；
+    // 而 ref 变化不触发重渲染，序号会一直停在 0，节点上连 data-requirement-index 都不出现。
+    nodesRef.current = nodes;
     const connectionsRef = useRef(connections);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
     const viewportRef = useRef(viewport);
