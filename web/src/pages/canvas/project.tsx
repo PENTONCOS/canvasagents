@@ -20,6 +20,7 @@ import { useCommandStore } from "@/stores/use-command-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { autoLayoutNodes } from "@/lib/canvas/auto-layout";
+import { CANVAS_CLIPBOARD_STORAGE_KEY, captureClipboard, materializeClipboard, parseClipboardPayload, type CanvasClipboardPayload } from "@/lib/canvas/node-clipboard";
 import { onCanvasEvent } from "@/lib/canvas/canvas-event-bus";
 import { appendJournalEntry } from "@/lib/canvas/canvas-journal";
 import { commitCanvasJournal, nextJournalSeq, restoreCanvasJournal } from "@/lib/canvas/canvas-journal-commit";
@@ -288,7 +289,7 @@ function InfiniteCanvasPage() {
     const containerRef = useRef<HTMLDivElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const uploadTargetRef = useRef<{ nodeId?: string; position?: Position } | null>(null);
-    const clipboardRef = useRef<CanvasClipboard | null>(null);
+    const clipboardRef = useRef<CanvasClipboardPayload | null>(null);
     const historyRef = useRef<{ past: CanvasHistoryEntry[]; future: CanvasHistoryEntry[] }>({ past: [], future: [] });
     const lastHistoryRef = useRef<CanvasHistoryEntry | null>(null);
     const journalRef = useRef<CanvasJournalEntry[]>([]);
@@ -1402,79 +1403,47 @@ function InfiniteCanvasPage() {
         const selectedIds = selectedNodeIdsRef.current;
         if (!selectedIds.size) return;
 
-        const copiedNodes = nodesRef.current
-            .filter((node) => selectedIds.has(node.id))
-            .map((node) => ({
-                ...node,
-                position: { ...node.position },
-                metadata: node.metadata ? { ...node.metadata } : undefined,
-            }));
+        const payload = captureClipboard(nodesRef.current, connectionsRef.current, selectedIds);
+        if (!payload.nodes.length) return;
 
-        if (!copiedNodes.length) return;
-
-        clipboardRef.current = {
-            nodes: copiedNodes,
-            connections: connectionsRef.current.filter((connection) => selectedIds.has(connection.toNodeId)).map((connection) => ({ ...connection })),
-        };
+        clipboardRef.current = payload;
+        // 落一份到 localStorage：切到别的画布/项目后内存里的 ref 已经没了，
+        // 但用户心里的「刚复制的东西」还在，粘得出来才算对。
+        try {
+            localStorage.setItem(CANVAS_CLIPBOARD_STORAGE_KEY, JSON.stringify(payload));
+        } catch {
+            // 配额满 / 隐私模式：内存里那份仍然可用，不值得打断用户。
+        }
     }, []);
 
     const pasteCopiedNodes = useCallback(() => {
-        const clipboard = clipboardRef.current;
+        // 先看内存，再看 localStorage：同一画布里连续粘贴走内存那条（快），
+        // 换了画布才回落到持久化那份。
+        const clipboard: CanvasClipboardPayload | null =
+            clipboardRef.current?.nodes.length ? clipboardRef.current : parseClipboardPayload(localStorage.getItem(CANVAS_CLIPBOARD_STORAGE_KEY));
         if (!clipboard?.nodes.length) return false;
 
         const center = getCanvasCenter();
-        const bounds = clipboard.nodes.reduce(
-            (acc, node) => ({
-                left: Math.min(acc.left, node.position.x),
-                top: Math.min(acc.top, node.position.y),
-                right: Math.max(acc.right, node.position.x + node.width),
-                bottom: Math.max(acc.bottom, node.position.y + node.height),
-            }),
-            { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity },
-        );
-        const dx = center.x - (bounds.left + bounds.right) / 2;
-        const dy = center.y - (bounds.top + bounds.bottom) / 2;
-        const idMap = new Map<string, string>();
-        const nextNodes = clipboard.nodes.map((node, index) => {
-            const id = `${node.type}-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`;
-            idMap.set(node.id, id);
-            return {
-                ...node,
-                id,
-                title: node.title.endsWith(" Copy") ? node.title : `${node.title} Copy`,
-                position: {
-                    x: node.position.x + dx,
-                    y: node.position.y + dy,
-                },
-                metadata: node.metadata ? { ...node.metadata } : undefined,
-            };
+        const stamp = Date.now();
+        const { nodes: pastedNodes, connections: nextConnections } = materializeClipboard(clipboard, {
+            center,
+            makeId: (node) => `${node.type}-${stamp}-${Math.random().toString(36).slice(2, 8)}`,
+            makeConnectionId: () => `conn-${stamp}-${Math.random().toString(36).slice(2, 8)}`,
         });
+        if (!pastedNodes.length) return false;
 
-        const pastedNodes = nextNodes.map((node) => {
-            const groupId = node.metadata?.groupId;
-            if (!groupId) return node;
-            return { ...node, metadata: { ...node.metadata, groupId: idMap.get(groupId) } };
-        });
+        // 粘出来的副本沿用「xxx Copy」的标题习惯，方便在同一张画布上区分原件。
+        const titled = pastedNodes.map((node) => ({
+            ...node,
+            title: node.title.endsWith(" Copy") ? node.title : `${node.title} Copy`,
+        }));
 
-        const nextConnections = clipboard.connections.flatMap((connection, index) => {
-            const toNodeId = idMap.get(connection.toNodeId);
-            if (!toNodeId) return [];
-            return [
-                {
-                    ...connection,
-                    id: `conn-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`,
-                    fromNodeId: idMap.get(connection.fromNodeId) ?? connection.fromNodeId,
-                    toNodeId,
-                },
-            ];
-        });
-
-        setNodes((prev) => [...prev, ...pastedNodes]);
+        setNodes((prev) => [...prev, ...titled]);
         setConnections((prev) => [...prev, ...nextConnections]);
-        setSelectedNodeIds(new Set(pastedNodes.map((node) => node.id)));
+        setSelectedNodeIds(new Set(titled.map((node) => node.id)));
         setSelectedConnectionId(null);
         setContextMenu(null);
-        setDialogNodeId(pastedNodes[0]?.type === CanvasNodeType.Group ? null : pastedNodes[0]?.id || null);
+        setDialogNodeId(titled[0]?.type === CanvasNodeType.Group ? null : titled[0]?.id || null);
         return true;
     }, [getCanvasCenter]);
 
