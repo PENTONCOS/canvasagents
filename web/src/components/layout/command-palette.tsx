@@ -11,6 +11,7 @@ import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useCommandStore } from "@/stores/use-command-store";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useAgentStore } from "@/stores/use-agent-store";
+import { emitCanvasEvent } from "@/lib/canvas/canvas-event-bus";
 import { cn } from "@/lib/utils";
 
 type CommandItem = {
@@ -84,6 +85,12 @@ export function CommandPalette() {
             { key: "settings", label: t("commandPalette.openSettings"), run: () => { openConfigDialog(false); setOpen(false); } },
             { key: "agent", label: t("commandPalette.openAgent"), run: () => { openPanel(); setOpen(false); } },
             { key: "queue", label: t("commandPalette.openQueue"), run: () => { setAgentState({ queueOpen: true }); setOpen(false); } },
+            {
+                key: "canvas:tidy",
+                label: t("commandPalette.tidyCanvas"),
+                // 画布页在监听这个事件（整理是画布本地的状态变更，走事件总线比塞全局 store 干净）。
+                run: () => { emitCanvasEvent("canvas:tidy"); setOpen(false); },
+            },
             ...projects.slice(0, 8).map((project) => ({
                 key: `project:${project.id}`,
                 label: t("commandPalette.openProject"),

@@ -19,6 +19,8 @@ import { useAssetStore } from "@/stores/use-asset-store";
 import { useCommandStore } from "@/stores/use-command-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
+import { autoLayoutNodes } from "@/lib/canvas/auto-layout";
+import { onCanvasEvent } from "@/lib/canvas/canvas-event-bus";
 import { appendJournalEntry } from "@/lib/canvas/canvas-journal";
 import { commitCanvasJournal, nextJournalSeq, restoreCanvasJournal } from "@/lib/canvas/canvas-journal-commit";
 import { CANVAS_JOURNAL_AGENT_ATTRIBUTION_WINDOW_MS, collectAgentJournalEntries, resolveJournalActor } from "@/lib/canvas/canvas-journal-agent";
@@ -1518,6 +1520,32 @@ function InfiniteCanvasPage() {
         const nodeId = selectedNodeIdsRef.current.values().next().value;
         if (nodeId) focusNode(nodeId);
     }, [focusNode]);
+
+    // 一键整理：按连线把节点排成左→右的列（分组框不参与，保持原位）。
+    // 坐标只走 setNodes，历史提交由既有的 debounce effect 负责，所以整理本身可撤销。
+    const tidyLayout = useCallback(() => {
+        const positions = autoLayoutNodes(nodesRef.current, connectionsRef.current);
+        if (positions.size === 0) {
+            message.info(t("canvas.toolbar.tidyEmpty"));
+            return;
+        }
+        setNodes((prev) =>
+            prev.map((node) => {
+                const next = positions.get(node.id);
+                if (!next || (next.x === node.position.x && next.y === node.position.y)) return node;
+                return { ...node, position: next };
+            }),
+        );
+        message.success(t("canvas.toolbar.tidyDone"));
+    }, [message, setNodes, t]);
+
+    // ⌘K 面板里的「整理画布」也走同一条逻辑。
+    useEffect(() => {
+        const off = onCanvasEvent("canvas:tidy", () => tidyLayout());
+        return () => {
+            off();
+        };
+    }, [tidyLayout]);
 
     useEffect(() => () => void (focusAnimRef.current && cancelAnimationFrame(focusAnimRef.current)), []);
 
@@ -4161,6 +4189,7 @@ const handleNodeUseAsHd = useCallback((node: CanvasNodeData) => {
                     onAddExtensionNode={(type) => createNode(type)}
                     onUndo={undoCanvas}
                     onRedo={redoCanvas}
+                    onTidyLayout={tidyLayout}
                     onUpload={() => handleUploadRequest()}
                     onDelete={() => deleteNodes(new Set(selectedNodeIds))}
                     onClear={() => setClearConfirmOpen(true)}
