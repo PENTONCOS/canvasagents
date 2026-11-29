@@ -34,11 +34,12 @@ async function seedAndOpen(page: Page) {
 }
 
 async function send(page: Page, text: string) {
-    const composer = page.locator(COMPOSER).first();
-    await expect(composer).toBeEditable({ timeout: 20_000 });
-    await composer.click();
-    await page.keyboard.type(text);
-    await page.keyboard.press("Enter");
+    const composer = page.locator(`${COMPOSER}[contenteditable="true"]`).first();
+    await expect(composer).toBeAttached({ timeout: 20_000 });
+    await composer.fill(text);
+    await expect(composer).toHaveText(text);
+    await expect(page.getByRole("button", { name: "发送", exact: true })).toBeEnabled();
+    await composer.press("Enter");
 }
 
 test.beforeEach(async ({ page }) => {
